@@ -1,3 +1,39 @@
+## 0.3.4
+
+- Fixed the lab's own controls registering with the platform as a second app.
+  Showing the preview again while your app was on a pushed route told Android
+  that the framework no longer handled back, so with predictive back enabled
+  the back gesture closed the app instead of popping the route, and the
+  app-switcher title was reset to an empty string. The tools panel and the
+  compact bar no longer use a `MaterialApp`, so your app alone reports back
+  handling, the title and, on the web, the route.
+- Fixed the software keyboard never reaching the previewed app. The simulated
+  `MediaQuery` always reported `viewInsets.bottom` as zero, so scaffolds did
+  not resize, fields could sit behind the keyboard, and code that checks
+  `viewInsets.bottom > 0` thought the keyboard was closed. The app now sees at
+  least the keyboard's share of the device height, more where the keyboard
+  actually covers the drawn screen, and `padding.bottom` drops as it does on a
+  phone. Typing in the lab's own fields lifts the tools above the keyboard and
+  leaves the app alone.
+- Fixed the preview being unusable on small and short windows. The panel took
+  a fixed 300 dp below the stage, which left about 75 dp of stage on a phone in
+  landscape, and fit stopped shrinking at 0.2x, so the device spilled over the
+  tools and taps on its lower half were lost. Short landscape windows now get
+  the tools beside the stage, the panel below the stage is at most about two
+  fifths of the height, fit always fits, the stage clips its contents and stays
+  clear of the status bar, notch and home indicator.
+- Zooming in now goes past the fit. It stops once at the largest scale that
+  fits, then keeps the device at the chosen size and shows pan bars along the
+  stage edges; a scroll wheel or trackpad pans too. This makes a large device
+  such as the unfolded iPhone Duo usable at full size on a phone.
+  `setZoom` no longer caps the zoom at the space available.
+- The compact bar has a fold button for foldables that steps through unfolded,
+  half-open and cover, and its second line names the current posture. Its
+  single-row layout now starts at 640 dp instead of 680.
+- The minimum Flutter version is now 3.29. `DeviceSpecCodec` already used
+  `Color.toARGB32`, which Flutter 3.27 does not have, so earlier versions could
+  not compile the package.
+
 ## 0.3.3
 
 - Fixed the app being laid out in whatever space was left in the window instead

@@ -6,6 +6,7 @@ import 'package:device_lab/src/preview/device_stage.dart';
 import 'package:device_lab/src/preview/tools_panel.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -688,6 +689,9 @@ void main() {
     });
 
     testWidgets('the panel sits below the stage in narrow layouts', (t) async {
+      t.view.physicalSize = const Size(390, 844);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
       final c = DeviceLabController(initialDeviceId: 'apple.iphone-17-pro');
       await t.pumpWidget(
         DeviceLab(
@@ -983,20 +987,32 @@ void main() {
       expect(DeviceLabController.zoomSteps, contains(c.zoom));
     });
 
-    testWidgets('zoom in is unavailable when already at the largest fit',
+    testWidgets('zooming in stops at the fit once, then goes past it',
         (t) async {
       final c = await pumpCollapsed(t);
-      expect(c.canZoomIn, isFalse);
-      expect(enabled(t, 'Zoom in'), isFalse);
+      final fit = c.stageMetrics.value.fitLimit;
+      expect(c.canZoomIn, isTrue);
 
       await t.tap(find.byTooltip('Zoom out'));
       await t.pumpAndSettle();
-      expect(c.canZoomIn, isTrue);
-      expect(enabled(t, 'Zoom in'), isTrue);
+      await t.tap(find.byTooltip('Zoom in'));
+      await t.pumpAndSettle();
+      expect(c.zoom, closeTo(fit, 0.001));
+      expect(_panBar('Pan preview'), findsNothing);
 
       await t.tap(find.byTooltip('Zoom in'));
       await t.pumpAndSettle();
-      expect(c.stageMetrics.value.scale, greaterThan(c.zoom! - 0.001));
+      expect(c.zoom, greaterThan(fit));
+      expect(c.stageMetrics.value.scale, closeTo(c.zoom!, 0.001));
+      expect(_panBar('Pan preview vertically'), findsOneWidget);
+    });
+
+    testWidgets('zoom in is unavailable at the largest step', (t) async {
+      final c = await pumpCollapsed(t);
+      c.setZoom(DeviceLabController.zoomSteps.last);
+      await t.pumpAndSettle();
+      expect(c.canZoomIn, isFalse);
+      expect(enabled(t, 'Zoom in'), isFalse);
     });
 
     testWidgets('the fit button returns to automatic sizing', (t) async {
@@ -1014,7 +1030,7 @@ void main() {
       expect(c.stageMetrics.value.scale, closeTo(fitScale, 0.001));
     });
 
-    testWidgets('a zoom larger than the space allows is drawn at the limit',
+    testWidgets('a zoom larger than the space allows is drawn at that zoom',
         (t) async {
       final c = await pumpCollapsed(t);
       final limit = c.stageMetrics.value.fitLimit;
@@ -1022,7 +1038,62 @@ void main() {
       c.setZoom(4);
       await t.pumpAndSettle();
       expect(c.zoom, 4);
-      expect(c.stageMetrics.value.scale, closeTo(limit, 0.001));
+      expect(c.stageMetrics.value.scale, closeTo(4, 0.001));
+      expect(c.stageMetrics.value.fitLimit, closeTo(limit, 0.001));
+      final stage = t.getRect(find.byType(DeviceStage));
+      final body = t.getRect(_deviceBody);
+      expect(body.height, greaterThan(stage.height));
+    });
+
+    testWidgets('a device larger than the stage can be panned and tapped',
+        (t) async {
+      t.view.physicalSize = const Size(390, 844);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      var taps = 0;
+      final c = DeviceLabController(initialDeviceId: 'apple.iphone-duo')
+        ..setToolsVisible(false);
+      await t.pumpWidget(
+        DeviceLab(
+          controller: c,
+          builder: (_) => MaterialApp(
+            builder: DeviceLab.appBuilder,
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.bottomRight,
+                child: TextButton(
+                  onPressed: () => taps++,
+                  child: const Text('corner'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      c
+        ..setOrientation(Orientation.portrait)
+        ..setZoom(1);
+      await t.pumpAndSettle();
+
+      final stage = t.getRect(find.byType(DeviceStage));
+      Rect corner() => t.getRect(find.text('corner'));
+      expect(stage.contains(corner().center), isFalse);
+
+      await t.drag(
+        _panBar('Pan preview horizontally'),
+        Offset(stage.width, 0),
+      );
+      await t.drag(
+        _panBar('Pan preview vertically'),
+        Offset(0, stage.height),
+      );
+      await t.pumpAndSettle();
+      expect(stage.contains(corner().center), isTrue);
+
+      await t.tap(find.text('corner'));
+      expect(taps, 1);
+      expect(t.takeException(), isNull);
     });
 
     testWidgets('the bar keeps zoom on a narrow phone', (t) async {
@@ -1527,6 +1598,307 @@ void main() {
     });
   });
 
+  group('keyboard', () {
+    void phone(WidgetTester t) {
+      t.view.physicalSize = const Size(390, 844);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+    }
+
+    void keyboard(WidgetTester t, double height) {
+      t.view.viewInsets = FakeViewPadding(bottom: height);
+      addTearDown(t.view.resetViewInsets);
+    }
+
+    Widget app(DeviceLabController c, ValueSetter<MediaQueryData> seen) =>
+        DeviceLab(
+          controller: c,
+          builder: (_) => MaterialApp(
+            builder: DeviceLab.appBuilder,
+            home: Builder(
+              builder: (context) {
+                seen(MediaQuery.of(context));
+                return const Scaffold(
+                  body: Align(
+                    alignment: Alignment.bottomCenter,
+                    child: TextField(key: ValueKey('app field')),
+                  ),
+                );
+              },
+            ),
+          ),
+        );
+
+    testWidgets('the part of the device under the keyboard reaches the app',
+        (t) async {
+      phone(t);
+      late MediaQueryData seen;
+      final c = DeviceLabController(initialDeviceId: 'apple.iphone-17-pro')
+        ..setToolsVisible(false);
+      await t.pumpWidget(app(c, (m) => seen = m));
+      await t.pumpAndSettle();
+      expect(seen.viewInsets.bottom, 0);
+      expect(seen.padding.bottom, 34);
+
+      keyboard(t, 336);
+      await t.pumpAndSettle();
+      expect(seen.viewInsets.bottom, greaterThan(0));
+      expect(seen.padding.bottom, 0);
+      expect(seen.viewPadding.bottom, 34);
+      final field = t.getRect(find.byKey(const ValueKey('app field')));
+      expect(field.bottom, lessThanOrEqualTo(844 - 336 + 0.5));
+
+      c.setPreviewing(false);
+      await t.pumpAndSettle();
+      expect(seen.viewInsets.bottom, 336);
+    });
+
+    testWidgets('a keyboard that only covers the tools still opens the app one',
+        (t) async {
+      phone(t);
+      late MediaQueryData seen;
+      final c = DeviceLabController(initialDeviceId: 'apple.iphone-17-pro');
+      await t.pumpWidget(app(c, (m) => seen = m));
+      await t.pumpAndSettle();
+      final stage = t.getRect(find.byType(DeviceStage));
+      expect(stage.bottom, closeTo(844 - 300, 0.5));
+
+      keyboard(t, 300);
+      await t.pumpAndSettle();
+      expect(seen.viewInsets.bottom, closeTo(874 * 300 / 844, 0.5));
+      final field = t.getRect(find.byKey(const ValueKey('app field')));
+      expect(field.bottom, lessThanOrEqualTo(844 - 300 + 0.5));
+    });
+
+    testWidgets('a keyboard short of the device is reported in proportion',
+        (t) async {
+      phone(t);
+      late MediaQueryData seen;
+      final c = DeviceLabController(initialDeviceId: 'apple.iphone-17-pro')
+        ..setToolsVisible(false);
+      await t.pumpWidget(app(c, (m) => seen = m));
+      keyboard(t, 60);
+      await t.pumpAndSettle();
+      expect(seen.viewInsets.bottom, closeTo(874 * 60 / 844, 0.5));
+      expect(seen.padding.bottom, 0);
+    });
+
+    testWidgets('typing in the tools lifts them and leaves the app alone',
+        (t) async {
+      phone(t);
+      late MediaQueryData seen;
+      final c = DeviceLabController(initialDeviceId: 'apple.iphone-17-pro');
+      await t.pumpWidget(app(c, (m) => seen = m));
+      await t.pumpAndSettle();
+      final search = find
+          .descendant(
+            of: find.byType(ToolsPanel),
+            matching: find.byType(TextField),
+          )
+          .first;
+      await t.tap(search);
+      keyboard(t, 300);
+      await t.pumpAndSettle();
+
+      expect(t.getRect(search).bottom, lessThanOrEqualTo(844 - 300 + 0.5));
+      expect(seen.viewInsets.bottom, 0);
+      expect(t.takeException(), isNull);
+    });
+  });
+
+  group('platform', () {
+    testWidgets('showing the lab again leaves back handling to the app',
+        (t) async {
+      final calls = <MethodCall>[];
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          calls.add(call);
+          return null;
+        },
+      );
+      addTearDown(
+        () => t.binding.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final navigator = GlobalKey<NavigatorState>();
+      final c = DeviceLabController(initialDeviceId: 'apple.iphone-duo');
+      await t.pumpWidget(
+        DeviceLab(
+          controller: c,
+          builder: (_) => MaterialApp(
+            title: 'App',
+            navigatorKey: navigator,
+            builder: DeviceLab.appBuilder,
+            home: const Text('home'),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      navigator.currentState!.push(
+        MaterialPageRoute<void>(builder: (_) => const Text('details')),
+      );
+      await t.pumpAndSettle();
+
+      c.setPreviewing(false);
+      await t.pumpAndSettle();
+      c.setPreviewing(true);
+      await t.pumpAndSettle();
+      c.setToolsVisible(false);
+      await t.pumpAndSettle();
+      c.setToolsVisible(true);
+      await t.pumpAndSettle();
+
+      final back = [
+        for (final call in calls)
+          if (call.method == 'SystemNavigator.setFrameworkHandlesBack')
+            call.arguments,
+      ];
+      expect(back.last, isTrue);
+      final titles = {
+        for (final call in calls)
+          if (call.method == 'SystemChrome.setApplicationSwitcherDescription')
+            (call.arguments as Map)['label'],
+      };
+      expect(titles, {'App'});
+
+      expect(await t.binding.handlePopRoute(), isTrue);
+      await t.pumpAndSettle();
+      expect(find.text('home'), findsOneWidget);
+    });
+  });
+
+  group('small screens', () {
+    Widget corner(DeviceLabController c, VoidCallback onTap) => DeviceLab(
+          controller: c,
+          builder: (_) => MaterialApp(
+            builder: DeviceLab.appBuilder,
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.bottomRight,
+                child: TextButton(
+                  onPressed: onTap,
+                  child: const Text('corner'),
+                ),
+              ),
+            ),
+          ),
+        );
+
+    void window(WidgetTester t, Size size) {
+      t.view.physicalSize = size;
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+    }
+
+    testWidgets('a short landscape window puts the tools beside the stage',
+        (t) async {
+      window(t, const Size(667, 375));
+      final c = DeviceLabController(initialDeviceId: 'apple.iphone-duo');
+      await t.pumpWidget(corner(c, () {}));
+      await t.pumpAndSettle();
+
+      final stage = t.getRect(find.byType(DeviceStage));
+      final panel = t.getRect(find.byType(ToolsPanel));
+      expect(panel.right, lessThanOrEqualTo(stage.left + 0.5));
+      expect(stage.height, 375);
+      expect(stage.width, greaterThanOrEqualTo(300));
+    });
+
+    for (final size in const [
+      Size(320, 568),
+      Size(568, 320),
+      Size(375, 667),
+      Size(667, 375),
+      Size(844, 390),
+    ]) {
+      testWidgets(
+          'every Duo posture fits and takes taps in '
+          '${size.width.round()}x${size.height.round()}', (t) async {
+        window(t, size);
+        var taps = 0;
+        final c = DeviceLabController(initialDeviceId: 'apple.iphone-duo');
+        await t.pumpWidget(corner(c, () => taps++));
+
+        for (final tools in [true, false]) {
+          for (final posture in FoldPosture.values) {
+            for (final orientation in Orientation.values) {
+              c
+                ..setToolsVisible(tools)
+                ..setPosture(posture)
+                ..setOrientation(orientation);
+              await t.pumpAndSettle();
+              final where = 'tools $tools, $posture, $orientation';
+              final stage = t.getRect(find.byType(DeviceStage)).inflate(0.5);
+              final body = t.getRect(_deviceBody);
+              expect(
+                stage.contains(body.topLeft) &&
+                    stage.contains(body.bottomRight),
+                isTrue,
+                reason: where,
+              );
+              expect(
+                c.stageMetrics.value.scale,
+                greaterThanOrEqualTo(0.2),
+                reason: where,
+              );
+              final before = taps;
+              await t.tap(find.text('corner'));
+              expect(taps, before + 1, reason: where);
+            }
+          }
+        }
+        expect(t.takeException(), isNull);
+      });
+    }
+
+    testWidgets('fit keeps shrinking on a tiny stage instead of spilling out',
+        (t) async {
+      window(t, const Size(400, 300));
+      final c = DeviceLabController(initialDeviceId: 'apple.iphone-duo');
+      await t.pumpWidget(corner(c, () {}));
+      await t.pumpAndSettle();
+
+      final stage = t.getRect(find.byType(DeviceStage)).inflate(0.5);
+      final body = t.getRect(_deviceBody);
+      expect(c.stageMetrics.value.scale, lessThan(0.2));
+      expect(
+        stage.contains(body.topLeft) && stage.contains(body.bottomRight),
+        isTrue,
+      );
+      expect(t.takeException(), isNull);
+    });
+
+    testWidgets('the compact bar folds and unfolds a foldable', (t) async {
+      window(t, const Size(320, 568));
+      final c = DeviceLabController(initialDeviceId: 'apple.iphone-duo')
+        ..setToolsVisible(false);
+      await t.pumpWidget(corner(c, () {}));
+      await t.pumpAndSettle();
+      expect(find.textContaining('Unfolded'), findsOneWidget);
+
+      await t.tap(find.byTooltip('Fold or unfold'));
+      await t.pumpAndSettle();
+      expect(c.posture, FoldPosture.halfOpened);
+      expect(find.textContaining('Half-open'), findsOneWidget);
+
+      await t.tap(find.byTooltip('Fold or unfold'));
+      await t.pumpAndSettle();
+      expect(c.posture, FoldPosture.folded);
+      expect(find.textContaining('Cover  ·  466 × 678 dp'), findsOneWidget);
+
+      await t.tap(find.byTooltip('Fold or unfold'));
+      await t.pumpAndSettle();
+      expect(c.posture, FoldPosture.flat);
+
+      c.selectDeviceId('apple.iphone-17-pro');
+      await t.pumpAndSettle();
+      expect(find.byTooltip('Fold or unfold'), findsNothing);
+      expect(t.takeException(), isNull);
+    });
+  });
+
   group('golden helpers', () {
     testWidgets('applyDevice configures the test view', (t) async {
       final fold = DeviceCatalog.byId('google.pixel-10-pro-fold')!;
@@ -1549,6 +1921,14 @@ void main() {
     });
   });
 }
+
+Finder _panBar(String label) => find.byWidgetPredicate(
+      (w) => w is Semantics && (w.properties.label ?? '').startsWith(label),
+    );
+
+final Finder _deviceBody = find.byWidgetPredicate(
+  (w) => w is CustomPaint && w.painter is DeviceBodyPainter,
+);
 
 class _Counter extends StatefulWidget {
   const _Counter();

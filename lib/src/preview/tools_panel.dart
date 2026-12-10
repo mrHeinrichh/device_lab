@@ -5,6 +5,12 @@ import '../model/device_spec.dart';
 import 'device_lab_controller.dart';
 import 'zoom_controls.dart';
 
+String postureLabel(FoldPosture posture) => switch (posture) {
+      FoldPosture.folded => 'Cover',
+      FoldPosture.halfOpened => 'Half-open',
+      FoldPosture.flat => 'Unfolded',
+    };
+
 class ToolsPanel extends StatefulWidget {
   const ToolsPanel({
     super.key,
@@ -35,7 +41,8 @@ class _ToolsPanelState extends State<ToolsPanel> {
     return Material(
       color: Theme.of(context).colorScheme.surface,
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(12, 12, 12, 24),
+        padding: const EdgeInsets.fromLTRB(12, 12, 12, 24) +
+            MediaQuery.paddingOf(context),
         children: [
           Row(
             children: [
@@ -111,11 +118,7 @@ class _ToolsPanelState extends State<ToolsPanel> {
                     children: [
                       for (final p in FoldPosture.values)
                         _Chip(
-                          label: switch (p) {
-                            FoldPosture.folded => 'Cover',
-                            FoldPosture.halfOpened => 'Half-open',
-                            FoldPosture.flat => 'Unfolded',
-                          },
+                          label: postureLabel(p),
                           selected: c.posture == p,
                           onTap: () => c.setPosture(p),
                         ),

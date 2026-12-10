@@ -1,5 +1,3 @@
-import 'dart:math' as math;
-
 import 'package:flutter/material.dart';
 
 import 'device_lab_controller.dart';
@@ -16,7 +14,8 @@ class ZoomControls extends StatelessWidget {
           final metrics = controller.stageMetrics.value;
           final theme = Theme.of(context);
           final fit = controller.isFit;
-          final max = math.max(metrics.fitLimit, 0.3);
+          const min = 0.1;
+          final max = DeviceLabController.zoomSteps.last;
 
           return Row(
             children: [
@@ -48,9 +47,9 @@ class ZoomControls extends StatelessWidget {
               ),
               Expanded(
                 child: Slider(
-                  min: 0.2,
+                  min: min,
                   max: max,
-                  value: metrics.scale.clamp(0.2, max).toDouble(),
+                  value: metrics.scale.clamp(min, max).toDouble(),
                   onChanged: controller.setZoom,
                 ),
               ),

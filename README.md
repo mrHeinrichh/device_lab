@@ -98,6 +98,10 @@ return fold == null
 `FoldQuery` adds `hinges`, `cutouts`, `separatingFold`, `hasFold`,
 `isBookPosture` and `isTabletopPosture` to `MediaQueryData`.
 
+With the panel collapsed, the compact bar keeps a fold button for foldables
+that steps through unfolded, half-open and cover, and its second line names the
+current posture.
+
 ## Adding a device
 
 The catalog is data, not code. Ship a JSON file and register it at startup:
@@ -161,6 +165,21 @@ behave as they do without it, and dialogs open inside the device screen. The
 app is laid out at the exact simulated size and then scaled to fit, so a
 device larger than the window does not change its layout.
 
+The lab's own controls are not an app either. Your app alone tells the
+platform whether it can handle back, so Android predictive back keeps popping
+your routes, and the app-switcher title and the browser URL stay yours.
+
+## Keyboard
+
+The software keyboard opens on the window, not inside the drawn device, so the
+lab passes it on. While your app has focus, `MediaQuery.viewInsets.bottom`
+inside the device is the keyboard's share of the device height, or more where
+the keyboard actually covers the drawn screen, and `padding.bottom` drops as it
+does on a phone. Scaffolds resize, focused fields stay above the keyboard, and
+code that checks `viewInsets.bottom > 0` sees the keyboard open. Typing in the
+lab's own search or resolution fields lifts the tools above the keyboard
+instead and leaves your app alone.
+
 ## Rotating and zooming
 
 Rotate turns the whole device, not just the screen. The camera cutout, side
@@ -171,9 +190,21 @@ carries them.
 
 The bar and the panel share a zoom control: step down or up through presets,
 drag the slider, or press fit to size the device to the space available. The
-percentage is the scale the stage is actually drawing at, and a zoom larger
-than the space allows is drawn at the largest that fits. The choice is
-remembered with the rest of the selection.
+percentage is the scale the stage is actually drawing at. Zooming in stops
+once at the largest scale that fits, then goes past it: the device keeps its
+size and the stage shows pan bars along its edges, and a scroll wheel or
+trackpad pans wherever your app does not scroll itself. Fit always fits, however
+small the stage. The choice is remembered with the rest of the selection.
+
+## Small screens
+
+The lab is usable on a phone. In a short landscape window the tools sit beside
+the stage instead of under it, the panel under the stage never takes more than
+about two fifths of the height, and the stage keeps clear of the status bar,
+notch and home indicator. Collapse the panel and the bar keeps rotate, fold,
+zoom and show original within reach, so a large device such as the unfolded
+iPhone Duo can be checked at full size on a small phone by zooming in and
+panning.
 
 ## Hiding the lab
 

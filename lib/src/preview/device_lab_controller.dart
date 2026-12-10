@@ -1,5 +1,3 @@
-import 'dart:math' as math;
-
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
@@ -329,25 +327,23 @@ class DeviceLabController extends ChangeNotifier {
   ValueListenable<({double scale, double fitLimit})> get stageMetrics => _stage;
 
   /// Whether [zoomIn] would enlarge the preview.
-  bool get canZoomIn {
-    final m = _stage.value;
-    return m.scale < math.min(m.fitLimit, zoomSteps.last) - 0.01;
-  }
+  bool get canZoomIn => _stage.value.scale < zoomSteps.last - 0.01;
 
   /// Whether [zoomOut] would shrink the preview.
   bool get canZoomOut => _stage.value.scale > zoomSteps.first + 0.01;
 
   /// Sets the zoom, or returns to automatic fitting with null.
   ///
-  /// A value larger than the space allows is drawn at the largest scale that
-  /// fits.
+  /// A device drawn larger than the space available can be panned, so a
+  /// large device stays usable on a phone-sized window.
   void setZoom(double? value) {
     _zoom = value?.clamp(0.1, 4.0).toDouble();
     _persist();
     notifyListeners();
   }
 
-  /// Steps up to the next zoom level that fits the space available.
+  /// Steps up to the next zoom level, stopping once at the largest scale that
+  /// still fits before going past it.
   void zoomIn() {
     if (!canZoomIn) return;
     final m = _stage.value;
@@ -355,7 +351,8 @@ class DeviceLabController extends ChangeNotifier {
       (step) => step > m.scale + 0.01,
       orElse: () => zoomSteps.last,
     );
-    setZoom(math.min(next, m.fitLimit));
+    final crossesFit = m.scale < m.fitLimit - 0.01 && next > m.fitLimit + 0.01;
+    setZoom(crossesFit ? m.fitLimit : next);
   }
 
   /// Steps down to the previous zoom level.

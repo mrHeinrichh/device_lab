@@ -1,3 +1,6 @@
+import 'dart:math' as math;
+
+import 'package:flutter/cupertino.dart' show DefaultCupertinoLocalizations;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -104,14 +107,29 @@ class DeviceLab extends StatefulWidget {
   ///
   /// Assign this to `MaterialApp.builder`. It is a pass-through whenever the
   /// preview is disabled or hidden, so the app then sees the real window.
+  ///
+  /// While previewing, the host's software keyboard is passed on as
+  /// `viewInsets.bottom`: at least its share of the device height, and more
+  /// where it actually covers the drawn screen, so scaffolds resize and
+  /// focused fields stay above it as they do on the device.
   static Widget appBuilder(BuildContext context, Widget? child) {
     final controller = maybeOf(context);
     final content = child ?? const SizedBox.shrink();
     if (controller == null || !controller.active) return content;
 
     final theme = Theme.of(context);
+    final keyboard = StageKeyboard.of(context);
+    var data = controller.resolveMediaQuery(MediaQuery.of(context));
+    if (keyboard > 0) {
+      data = data.copyWith(
+        viewInsets: EdgeInsets.only(bottom: keyboard),
+        padding: data.padding.copyWith(
+          bottom: math.max(0.0, data.viewPadding.bottom - keyboard),
+        ),
+      );
+    }
     return MediaQuery(
-      data: controller.resolveMediaQuery(MediaQuery.of(context)),
+      data: data,
       child: Theme(
         data: theme.copyWith(platform: controller.device.targetPlatform),
         child: content,
@@ -270,8 +288,8 @@ class _DeviceLabHost extends StatelessWidget {
   }
 }
 
-class _LabApp extends StatelessWidget {
-  const _LabApp({required this.child});
+class _LabChrome extends StatelessWidget {
+  const _LabChrome({required this.child});
 
   final Widget child;
 
@@ -284,14 +302,94 @@ class _LabApp extends StatelessWidget {
   );
 
   @override
-  Widget build(BuildContext context) => MaterialApp(
-        debugShowCheckedModeBanner: false,
-        theme: _theme,
-        home: child,
+  Widget build(BuildContext context) =>
+      NotificationListener<NavigationNotification>(
+        onNotification: (_) => true,
+        child: Shortcuts(
+          shortcuts: WidgetsApp.defaultShortcuts,
+          child: DefaultTextEditingShortcuts(
+            child: Actions(
+              actions: WidgetsApp.defaultActions,
+              child: FocusTraversalGroup(
+                policy: ReadingOrderTraversalPolicy(),
+                child: TapRegionSurface(
+                  child: Localizations(
+                    locale: const Locale('en', 'US'),
+                    delegates: const [
+                      DefaultMaterialLocalizations.delegate,
+                      DefaultCupertinoLocalizations.delegate,
+                      DefaultWidgetsLocalizations.delegate,
+                    ],
+                    child: Theme(
+                      data: _theme,
+                      child: DefaultSelectionStyle(
+                        selectionColor:
+                            _theme.colorScheme.primary.withValues(alpha: 0.4),
+                        cursorColor: _theme.colorScheme.primary,
+                        child: ScrollConfiguration(
+                          behavior: const MaterialScrollBehavior(),
+                          child: HeroControllerScope.none(
+                            child: Navigator(
+                              pages: [
+                                MaterialPage<void>(
+                                  key: const ValueKey('device_lab.tools'),
+                                  child: child,
+                                ),
+                              ],
+                              onDidRemovePage: (_) {},
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
       );
 }
 
-class _HostShell extends StatelessWidget {
+class _ShellLayout {
+  const _ShellLayout({required this.sidebar, required this.toolsExtent});
+
+  static const none = _ShellLayout(sidebar: false, toolsExtent: 0);
+
+  final bool sidebar;
+  final double toolsExtent;
+
+  static _ShellLayout resolve(
+    Size size, {
+    required bool expanded,
+    required bool collapsed,
+    required double bottomInset,
+  }) {
+    if (expanded) {
+      final sidebar =
+          size.width >= 900 || (size.width >= 560 && size.width > size.height);
+      if (sidebar) {
+        return _ShellLayout(
+          sidebar: true,
+          toolsExtent: (size.width * 0.4).clamp(280.0, 320.0),
+        );
+      }
+      return _ShellLayout(
+        sidebar: false,
+        toolsExtent: math.min(300.0, math.max(180.0, size.height * 0.42)),
+      );
+    }
+    if (collapsed) {
+      return _ShellLayout(
+        sidebar: false,
+        toolsExtent: _CompactBar.heightFor(size.width, bottomInset),
+      );
+    }
+    return none;
+  }
+}
+
+class _HostShell extends StatefulWidget {
   const _HostShell({
     required this.controller,
     required this.availableLocales,
@@ -307,68 +405,124 @@ class _HostShell extends StatelessWidget {
   final Color? backgroundColor;
 
   @override
-  Widget build(BuildContext context) {
-    final expanded = controller.previewing && controller.toolsVisible;
-    final collapsed = controller.previewing && !controller.toolsVisible;
-    final bottomInset = MediaQuery.paddingOf(context).bottom;
+  State<_HostShell> createState() => _HostShellState();
+}
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final sidebar = expanded && constraints.maxWidth >= 900;
-        final barHeight =
-            _CompactBar.heightFor(constraints.maxWidth, bottomInset);
-        return Stack(
-          children: [
-            Positioned.fill(
-              child: Flex(
-                direction: sidebar ? Axis.horizontal : Axis.vertical,
-                textDirection: TextDirection.rtl,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Expanded(
-                    child: ColoredBox(
-                      color: controller.previewing
-                          ? (backgroundColor ?? const Color(0xFF15151A))
-                          : const Color(0x00000000),
-                      child: DeviceStage(
-                        controller: controller,
-                        child: child,
+class _HostShellState extends State<_HostShell> {
+  final FocusScopeNode _toolsFocus =
+      FocusScopeNode(debugLabel: 'DeviceLab tools');
+
+  @override
+  void dispose() {
+    _toolsFocus.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: _toolsFocus,
+        builder: _buildShell,
+      );
+
+  Widget _buildShell(BuildContext context, Widget? _) {
+    final controller = widget.controller;
+    final previewing = controller.previewing;
+    final expanded = previewing && controller.toolsVisible;
+    final collapsed = previewing && !controller.toolsVisible;
+    final padding = MediaQuery.paddingOf(context);
+    final viewPadding = MediaQuery.viewPaddingOf(context);
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+    final typingInTools = keyboard > 0 && _toolsFocus.hasFocus;
+
+    return Padding(
+      padding: EdgeInsets.only(bottom: typingInTools ? keyboard : 0),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final layout = _ShellLayout.resolve(
+            constraints.biggest,
+            expanded: expanded,
+            collapsed: collapsed,
+            bottomInset: viewPadding.bottom,
+          );
+          final stagePadding = previewing
+              ? EdgeInsets.only(
+                  top: padding.top,
+                  left: layout.sidebar ? 0 : padding.left,
+                  right: padding.right,
+                  bottom: layout.sidebar || layout.toolsExtent == 0
+                      ? padding.bottom
+                      : 0,
+                )
+              : EdgeInsets.zero;
+          final belowStage =
+              (layout.sidebar ? 0.0 : layout.toolsExtent) + stagePadding.bottom;
+          final tools = expanded
+              ? ToolsPanel(
+                  controller: controller,
+                  availableLocales: widget.availableLocales,
+                )
+              : collapsed
+                  ? _CompactBar(controller: controller)
+                  : null;
+
+          return Stack(
+            children: [
+              Positioned.fill(
+                child: Flex(
+                  direction: layout.sidebar ? Axis.horizontal : Axis.vertical,
+                  textDirection: TextDirection.rtl,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(
+                      child: ColoredBox(
+                        color: previewing
+                            ? (widget.backgroundColor ??
+                                const Color(0xFF15151A))
+                            : const Color(0x00000000),
+                        child: Padding(
+                          padding: stagePadding,
+                          child: DeviceStage(
+                            controller: controller,
+                            keyboardOverlap: typingInTools
+                                ? 0
+                                : math.max(0.0, keyboard - belowStage),
+                            keyboardShare:
+                                typingInTools || constraints.maxHeight <= 0
+                                    ? 0
+                                    : keyboard / constraints.maxHeight,
+                            child: widget.child,
+                          ),
+                        ),
                       ),
                     ),
-                  ),
-                  SizedBox(
-                    width: sidebar ? 320 : null,
-                    height: sidebar
-                        ? null
-                        : expanded
-                            ? 300
-                            : collapsed
-                                ? barHeight
-                                : 0,
-                    child: expanded
-                        ? _LabApp(
-                            child: ToolsPanel(
-                              controller: controller,
-                              availableLocales: availableLocales,
+                    SizedBox(
+                      width: layout.sidebar ? layout.toolsExtent : null,
+                      height: layout.sidebar ? null : layout.toolsExtent,
+                      child: tools == null
+                          ? null
+                          : FocusScope(
+                              node: _toolsFocus,
+                              child: MediaQuery.removePadding(
+                                context: context,
+                                removeTop: !layout.sidebar,
+                                removeRight: layout.sidebar,
+                                child: _LabChrome(child: tools),
+                              ),
                             ),
-                          )
-                        : collapsed
-                            ? _LabApp(
-                                child: _CompactBar(controller: controller))
-                            : null,
-                  ),
-                ],
+                    ),
+                  ],
+                ),
               ),
-            ),
-            Positioned.fill(
-              child: _Chrome(
-                controller: controller,
-                showRestoreButton: showRestoreButton,
+              Positioned.fill(
+                child: _Chrome(
+                  controller: controller,
+                  showRestoreButton: widget.showRestoreButton,
+                ),
               ),
-            ),
-          ],
-        );
-      },
+            ],
+          );
+        },
+      ),
     );
   }
 }
@@ -385,12 +539,24 @@ IconData _categoryIcon(DeviceCategory category) => switch (category) {
 class _CompactBar extends StatelessWidget {
   const _CompactBar({required this.controller});
 
-  static const double wideBreakpoint = 680;
+  static const double wideBreakpoint = 640;
 
   static double heightFor(double width, double bottomInset) =>
       1 + (width >= wideBreakpoint ? 56 : 92) + bottomInset;
 
   final DeviceLabController controller;
+
+  static IconData _postureIcon(FoldPosture posture) => switch (posture) {
+        FoldPosture.flat => Icons.menu_book,
+        FoldPosture.halfOpened => Icons.laptop,
+        FoldPosture.folded => Icons.smartphone,
+      };
+
+  static FoldPosture _nextPosture(FoldPosture posture) => switch (posture) {
+        FoldPosture.flat => FoldPosture.halfOpened,
+        FoldPosture.halfOpened => FoldPosture.folded,
+        FoldPosture.folded => FoldPosture.flat,
+      };
 
   @override
   Widget build(BuildContext context) {
@@ -417,6 +583,14 @@ class _CompactBar extends StatelessWidget {
                         : null,
                     icon: const Icon(Icons.screen_rotation),
                   ),
+                  if (controller.canFold)
+                    IconButton(
+                      tooltip: 'Fold or unfold',
+                      iconSize: 20,
+                      onPressed: () => controller
+                          .setPosture(_nextPosture(controller.posture)),
+                      icon: Icon(_postureIcon(controller.posture)),
+                    ),
                   IconButton(
                     tooltip: 'Show original screen',
                     iconSize: 20,
@@ -442,7 +616,7 @@ class _CompactBar extends StatelessWidget {
                         const SizedBox(width: 10),
                         info,
                         SizedBox(
-                          width: 300,
+                          width: math.min(300.0, constraints.maxWidth * 0.38),
                           child: ZoomControls(controller: controller),
                         ),
                         ...actions,
@@ -523,6 +697,7 @@ class _DeviceInfo extends StatelessWidget {
           style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
         ),
         Text(
+          '${controller.canFold && !controller.isFreeform ? '${postureLabel(controller.posture)}  ·  ' : ''}'
           '${size.width.toStringAsFixed(0)} × ${size.height.toStringAsFixed(0)} dp'
           '  ·  @${screen.pixelRatio}x'
           '${ppi == null ? '' : '  ·  ${ppi.round()} ppi'}',
